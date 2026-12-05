@@ -1,0 +1,1 @@
+import{$ as e,X as t,ba as n}from"./store-W6inbfUx.js";import{a as r,c as i}from"./helper-7ia3nqVi.js";var a=()=>{let a=e();return t(`manage.sidemenu.upload`),n(i,{type:`upload`,get nameAnalyzer(){return{regex:/^upload (.+) to \[(.+)]\((.+)\)$/,title:e=>e[1],attrs:{[a(`tasks.attr.upload.path`)]:e=>r(e[2],e[3])}}}})};export{a as default};
