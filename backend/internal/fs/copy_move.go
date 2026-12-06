@@ -157,17 +157,28 @@ func copyNamedInStorage(ctx context.Context, storage driver.Driver, srcPath, dst
 	}
 	srcName := stdpath.Base(srcPath)
 	stageObjPath := namedCopyStageObjectPath(stageDirPath, srcPath, "")
-	if srcName != dstName {
-		if err := op.Rename(stageCtx, storage, stageObjPath, dstName); err != nil {
-			return errors.WithMessage(err, "failed rename object in staging directory")
-		}
-		stageObjPath = namedCopyStageObjectPath(stageDirPath, srcPath, dstName)
-	}
 	// Staging operations suppress hooks so intermediate paths stay invisible.
 	// The final move intentionally uses the caller context to publish the target
 	// and trigger the normal cache/update hooks exactly once.
+	//
+	// The object is moved out under its source name and renamed at the
+	// destination afterwards: renaming it inside the staging directory first
+	// would hand the backend a name it may rewrite (115 replaces a file name
+	// that has no extension with the file's real extension), leaving the
+	// follow-up move to look for a name that no longer exists.
 	if err := op.Move(ctx, storage, stageObjPath, dstDirPath); err != nil {
 		return errors.WithMessage(err, "failed move copied object from staging directory")
+	}
+	if srcName != dstName {
+		published := stdpath.Join(dstDirPath, srcName)
+		if err := op.Rename(ctx, storage, published, dstName); err != nil {
+			// Do not leave a copy under the source name when the caller asked
+			// for another name.
+			if removeErr := op.Remove(stageCtx, storage, published); removeErr != nil {
+				log.WithError(removeErr).Warnf("failed to remove copy published under %s", published)
+			}
+			return errors.WithMessage(err, "failed rename copied object in destination directory")
+		}
 	}
 	if err := removeStage(); err != nil {
 		return errors.WithMessagef(err, "failed remove copy staging directory %s; cleanup will be retried", stageDirPath)

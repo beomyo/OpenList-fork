@@ -589,3 +589,15 @@ func SplitFileByPartSize(fileSize int64, chunkSize int64) ([]oss.FileChunk, erro
 
 	return chunks, nil
 }
+
+// is115OperationPending reports whether 115 rejected a request because a
+// previous file operation on the same target has not finished yet
+// (errno 990009). The driver SDK maps that code to a generic error, so match
+// on the wrapped message instead.
+func is115OperationPending(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "990009") || strings.Contains(msg, "操作尚未执行完成")
+}

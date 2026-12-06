@@ -489,6 +489,16 @@ func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string)
 	if err != nil {
 		return errors.WithStack(err)
 	}
+	// Some backends rewrite the requested name (115 replaces a file name that
+	// does not end with the file's real extension). Trust the name the driver
+	// reported so the cache and callers see the object under its actual name.
+	if newObj != nil && newObj.GetName() != "" && newObj.GetName() != dstName {
+		log.Debugf("rename %s: backend stored the object as %q instead of %q", srcPath, newObj.GetName(), dstName)
+		if !srcRawObj.IsDir() {
+			Cache.linkCache.DeleteKey(stdpath.Join(Key(storage, stdpath.Dir(srcPath)), newObj.GetName()))
+		}
+		dstName = newObj.GetName()
+	}
 
 	dirKey := Key(storage, stdpath.Dir(srcPath))
 	if !srcRawObj.IsDir() {
