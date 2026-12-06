@@ -1,0 +1,245 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: Get OpenList Version Information
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.generate.outputs.version_name }}
+      openlist_version: ${{ steps.openlist_version.outputs.openlist_version }}
+      openlist_git_commit: ${{ steps.openlist_version.outputs.openlist_git_commit }}
+      openlist_web_version: ${{ steps.openlist_version.outputs.openlist_web_version }}
+      openlist_built_at: ${{ steps.openlist_version.outputs.openlist_built_at }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Generate Version Name
+        id: generate
+        run: |
+          # Generate unified version with timestamp for entire workflow
+          BASE_VERSION=$(cat openlist_version)
+          TIMESTAMP=$(date +%y%m%d%H)
+          VERSION_NAME="${BASE_VERSION}.${TIMESTAMP}"
+          echo "version_name=${VERSION_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Download OpenList Source Code
+        run: |
+          cd $GITHUB_WORKSPACE/openlist-lib/scripts
+          chmod +x *.sh
+          ./init_openlist.sh
+
+      - name: Extract OpenList Version Info
+        id: openlist_version
+        run: |
+          # After init_openlist.sh, OpenList backend source is in openlist-lib/ with .git directory removed
+          # We need to get version info from the latest remote tag that was cloned
+          cd $GITHUB_WORKSPACE/openlist-lib/scripts
+          
+          # Re-fetch the tag information from remote (since .git was removed by init_openlist.sh)
+          GIT_REPO="https://github.com/OpenListTeam/OpenList.git"
+          OPENLIST_VERSION=$(git -c 'versionsort.suffix=-' ls-remote --exit-code --refs --sort='version:refname' --tags $GIT_REPO | tail -n 1 | cut -d'/' -f3)
+          
+          # Get the commit hash for this tag from remote
+          OPENLIST_GIT_COMMIT=$(git ls-remote $GIT_REPO "refs/tags/${OPENLIST_VERSION}" | cut -f1 | cut -c1-7)
+          
+          # Get frontend version from OpenList-Frontend latest release
+          OPENLIST_WEB_VERSION=$(curl -fsSL --max-time 10 "https://api.github.com/repos/OpenListTeam/OpenList-Frontend/releases/latest" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/"//g;s/,//g;s/ //g' || echo "rolling")
+          
+          # Build timestamp
+          OPENLIST_BUILT_AT=$(date +'%F %T %z')
+          
+          echo "openlist_version=${OPENLIST_VERSION}" >> $GITHUB_OUTPUT
+          echo "openlist_git_commit=${OPENLIST_GIT_COMMIT}" >> $GITHUB_OUTPUT
+          echo "openlist_web_version=${OPENLIST_WEB_VERSION}" >> $GITHUB_OUTPUT
+          echo "openlist_built_at=${OPENLIST_BUILT_AT}" >> $GITHUB_OUTPUT
+
+  # Build the gomobile bindings from this checkout so the release links
+  # against the openlistlib API of the same commit.
+  libs:
+    name: Build OpenList Libraries
+    uses: ./.github/workflows/build_openlist.yaml
+    # Releases always build and test the bindings from scratch.
+    with:
+      use_cache: false
+
+  android:
+    name: Build OpenList Android APK
+    needs: [version, libs]
+    runs-on: ubuntu-latest
+    env:
+      output: "${{ github.workspace }}/build/app/outputs/apk/release"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Download OpenList Android AAR
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: openlist-android-aar
+          path: ${{ github.workspace }}/android/app/libs/
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: Init Signature
+        run: |
+          touch local.properties
+          cd android
+          echo ALIAS_NAME='${{ secrets.ALIAS_NAME }}' >> local.properties
+          echo ALIAS_PASSWORD='${{ secrets.ALIAS_PASSWORD }}' >> local.properties
+          echo KEY_PASSWORD='${{ secrets.KEY_PASSWORD }}' >> local.properties
+          echo KEY_PATH='./key.jks' >> local.properties
+          # 从Secrets读取无换行符Base64解码, 然后保存到到app/key.jks
+          echo ${{ secrets.KEY_STORE }} | base64 --decode > $GITHUB_WORKSPACE/android/app/key.jks
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          
+      - name: Build APK with Version
+        env:
+          BUILD_VERSION_NAME: ${{ needs.version.outputs.version_name }}
+        run: flutter build apk --split-per-abi --release
+
+      - name: Upload missing_rules.txt
+        if: failure()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: "missing_rules"
+          path: "${{ github.workspace }}/build/app/outputs/mapping/release/missing_rules.txt"
+
+      - name: Upload Android APKs for Release
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: "android-release-files"
+          path: "${{ env.output }}/*.apk"
+
+  # ios:
+  #   name: Build OpenList iOS App
+  #   needs: [version]
+  #   runs-on: macos-latest
+  #   env:
+  #     output: "${{ github.workspace }}/build/ios/ipa"
+  #   steps:
+  #      - uses: actions/checkout@v3
+  #        with:
+  #          fetch-depth: 0
+  #
+  #      - name: Download OpenList iOS Framework from latest build
+  #        uses: dawidd6/action-download-artifact@v6
+  #        with:
+  #          workflow: sync_openlist.yaml
+  #          name: openlist-ios-xcframework
+  #          path: ${{ github.workspace }}/ios/Frameworks/
+  #          check_artifacts: true
+  #          search_artifacts: true
+
+  #     - uses: subosito/flutter-action@v2
+  #       with:
+  #         flutter-version: '3.32.7'
+
+  #     - name: Build iOS App
+  #       env:
+  #         BUILD_VERSION_NAME: ${{ needs.version.outputs.version_name }}
+  #       run: |
+  #         flutter build ios --release --no-codesign
+
+  #     - name: Create IPA
+  #       run: |
+  #         mkdir -p ${{ env.output }}
+  #         cd build/ios/iphoneos
+  #         mkdir Payload
+  #         cp -r Runner.app Payload/
+  #         zip -r ${{ env.output }}/OpenList-Mobile.ipa Payload/
+
+  #     - name: Upload iOS IPA for Release
+  #       uses: actions/upload-artifact@v4
+  #       with:
+  #         name: "ios-release-files"
+  #         path: "${{ env.output }}/OpenList-Mobile.ipa"
+
+  release:
+    name: Create GitHub Release
+    needs: [version, android] # Add ios when iOS build is enabled: [version, android, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+
+      - name: Prepare changelog generation
+        id: prepare_changelog
+        run: |
+          git tag -d rolling 2>/dev/null || true
+          PRE_RELEASE_TAGS=$(git tag -l | grep -E "(-|\+)" || true)
+          if [ -n "$PRE_RELEASE_TAGS" ]; then
+            echo "$PRE_RELEASE_TAGS" | xargs -r git tag -d
+          fi
+
+      - name: Generate changelog
+        id: generate_changelog
+        run: |
+          npx changelogithub --output ${{ github.workspace }}/GENERATED_CHANGELOG.txt || echo "" > ${{ github.workspace }}/GENERATED_CHANGELOG.txt
+
+      - name: Create final changelog
+        id: create_changelog
+        run: |
+          echo "[Auto Sync OpenList] ${{ needs.version.outputs.openlist_version }}" > ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "**OpenList Backend:** ${{ needs.version.outputs.openlist_version }} (${{ needs.version.outputs.openlist_git_commit }})" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "**OpenList Frontend:** ${{ needs.version.outputs.openlist_web_version }}" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "**Built at:** ${{ needs.version.outputs.openlist_built_at }}" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "---" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          echo "" >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+
+          if [ -s "${{ github.workspace }}/GENERATED_CHANGELOG.txt" ]; then
+            cat ${{ github.workspace }}/GENERATED_CHANGELOG.txt >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          else
+            echo "No changes in this release." >> ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          fi
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: android-release-files
+          path: release_files/
+
+      # - name: Download iOS artifacts
+      #   uses: actions/download-artifact@v4
+      #   with:
+      #     name: ios-release-files
+      #     path: release_files/
+
+      - uses: softprops/action-gh-release@v1
+        with:
+          name: ${{ needs.version.outputs.version_name }}
+          tag_name: ${{ needs.version.outputs.version_name }}
+          body_path: ${{ github.workspace }}/FINAL_CHANGELOG.txt
+          draft: false
+          prerelease: false
+          files: release_files/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
