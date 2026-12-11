@@ -124,6 +124,7 @@ export const fsCopy = (
   skip_existing: boolean,
   merge: boolean,
   follow_seed = false,
+  dedup = false,
 ): PEmptyResp => {
   return r.post("/fs/copy", {
     src_dir,
@@ -133,6 +134,7 @@ export const fsCopy = (
     skip_existing,
     merge,
     follow_seed,
+    dedup,
   })
 }
 

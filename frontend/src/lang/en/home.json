@@ -411,7 +411,8 @@
     "cancel_if_exists": "Cancel if file exists",
     "overwrite_existing": "Overwrite existing files",
     "skip_existing": "Skip existing files",
-    "merge": "Only Copy new files and subdirectories"
+    "merge": "Only Copy new files and subdirectories",
+    "dedup": "Dedup: skip videos already in destination"
   },
   "media": {
     "title": "Media Library",

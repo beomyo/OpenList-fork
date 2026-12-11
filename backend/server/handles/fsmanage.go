@@ -64,6 +64,8 @@ type MoveCopyReq struct {
 	SkipExisting bool     `json:"skip_existing"`
 	Merge        bool     `json:"merge"`
 	FollowSeed   bool     `json:"follow_seed"`
+	// Dedup 仅对复制生效：按「文件大小 + 视频时长」跳过目标里已有的视频。
+	Dedup bool `json:"dedup"`
 }
 
 // FsMove performs batch move (individual item permission checks skipped for performance).
@@ -260,6 +262,12 @@ func FsCopy(c *gin.Context) {
 
 	// Create all tasks immediately without any synchronous validation
 	// All validation will be done asynchronously in the background
+	ctx := c.Request.Context()
+	if req.Dedup {
+		ctx = fs.WithCopyDedup(ctx)
+		// 一次请求只扫一遍目标目录，所有选中项共用这份排重索引。
+		ctx = fs.ShareCopyDedup(ctx, dstDir)
+	}
 	var addedTasks []task.TaskExtensionInfo
 	for i, p := range req.Names {
 		if p == "" {
@@ -267,9 +275,9 @@ func FsCopy(c *gin.Context) {
 		}
 		var t task.TaskExtensionInfo
 		if req.Merge {
-			t, err = fs.Merge(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+			t, err = fs.Merge(ctx, p, dstDir, len(req.Names) > i+1)
 		} else {
-			t, err = fs.Copy(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
+			t, err = fs.Copy(ctx, p, dstDir, len(req.Names) > i+1)
 		}
 		if t != nil {
 			addedTasks = append(addedTasks, t)

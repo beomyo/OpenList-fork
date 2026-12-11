@@ -1,1 +1,0 @@
-(function(){System.register([`./store-legacy-kumKp0Lv.js`,`./Upload-legacy-B35V4xH8.js`],function(e,t){var n,r,i,a;return{setters:[function(e){n=e._i,r=e.ba,i=e.zn},function(e){a=e.default}],execute:function(){e(`default`,()=>r(n,{justifyContent:`center`,h:`100vh`,get children(){return r(i,{w:`$md`,get children(){return r(a,{})}})}}))}}})})();

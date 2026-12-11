@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -146,7 +147,24 @@ func (d *Pan115) Remove(ctx context.Context, obj model.Obj) error {
 	if err := d.WaitLimit(ctx); err != nil {
 		return err
 	}
-	return d.client.Delete(obj.GetID())
+	// 115 runs file operations asynchronously and refuses a new one while a
+	// previous operation on the same directory is still in flight
+	// (errno 990009, "operation not finished yet"). Retry briefly so a delete
+	// that follows a copy/move/rename does not fail spuriously.
+	const maxAttempts = 5
+	var err error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err = d.client.Delete(obj.GetID())
+		if err == nil || !is115OperationPending(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 300 * time.Millisecond):
+		}
+	}
+	return err
 }
 
 func (d *Pan115) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) (model.Obj, error) {

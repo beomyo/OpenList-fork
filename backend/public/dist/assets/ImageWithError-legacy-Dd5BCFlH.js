@@ -1,1 +1,0 @@
-(function(){System.register([`./store-legacy-kumKp0Lv.js`],function(e,t){var n,r,i,a,o;return{setters:[function(e){n=e.Oa,r=e.ba,i=e.ha,a=e.ja,o=e.pr}],execute:function(){e(`t`,e=>{let[t,s]=n(!1);return r(i,{get when(){return!t()},get fallback(){return e.fallbackErr},get children(){return r(o,a(e,{onError:()=>{s(!0)}}))}})})}}})})();

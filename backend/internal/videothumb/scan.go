@@ -786,18 +786,8 @@ func (r *scanRunner) probeDuration(ctx context.Context, task videoTask, src Fram
 	}
 	defer local.Close()
 
-	ext := strings.ToLower(path.Ext(task.Name))
-	if ext == ".mp4" || ext == ".m4v" || ext == ".mov" || ext == ".qt" {
-		if index, ierr := prepareMP4Index(ctx, local, local.Size()); ierr == nil && index.duration > 0 {
-			return index.duration, nil
-		}
-	}
-	// AVI 的时长写在文件头的 avih/dmlh 里，读 256KB 就能拿到，不必让 ffprobe
-	// 去扫 30GB 的文件（大 AVI 上 ffprobe 会顺序读，必然超时）。
-	if ext == ".avi" || ext == ".divx" || ext == ".xvid" {
-		if d, derr := probeAVIDuration(ctx, local, local.Size()); derr == nil && d > 0 {
-			return d, nil
-		}
+	if d, ok := ProbeLocalDuration(ctx, r.cfg, local, task.Name); ok {
+		return d, nil
 	}
 	proxyURL, release, perr := OpenProxyURL(ctx, task.Path, task.Size)
 	if perr != nil {

@@ -56,8 +56,19 @@ type fileMutation struct {
 type fileBackup struct {
 	originalPath string
 	backupPath   string
-	renamed      bool
+	// backupDir is the hidden directory holding the backup object. Some
+	// backends rewrite the name of a file on rename and would turn an
+	// extension-less helper such as ".openlist-backup-<uuid>" into just its
+	// extension, so the objects themselves keep their original name and only
+	// the enclosing directory is renamed.
+	backupDir string
+	renamed   bool
 }
+
+const (
+	backupDirPrefix = ".openlist-backup-"
+	copyDirPrefix   = ".openlist-copy-"
+)
 
 func stagingContext(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, conf.NoTaskKey, struct{}{})
@@ -82,21 +93,37 @@ func cleanupAfterFailure(ctx context.Context, name string, cause error) error {
 	return cause
 }
 
+// newFileBackup keeps a copy of originalPath under a hidden sibling directory
+// so that the operation can be undone. The object inside the directory keeps
+// its original name: backends such as 115 rewrite a renamed file's extension,
+// which would corrupt the backup name and make the rollback lookup fail.
 func newFileBackup(ctx context.Context, originalPath string, keepOriginal bool) (*fileBackup, error) {
-	backupPath := path.Join(path.Dir(originalPath), ".openlist-backup-"+uuid.NewString())
-	backup := &fileBackup{originalPath: originalPath, backupPath: backupPath}
+	parent := path.Dir(originalPath)
+	backupDir := path.Join(parent, backupDirPrefix+uuid.NewString())
+	backup := &fileBackup{originalPath: originalPath, backupDir: backupDir}
+	backup.backupPath = path.Join(backupDir, path.Base(originalPath))
+
+	stageCtx := stagingContext(ctx)
+	if err := fs.MakeDir(stageCtx, backupDir); err != nil {
+		return nil, errors.WithMessagef(err, "failed to create rollback backup directory %s", backupDir)
+	}
 	if !keepOriginal {
-		err := fs.Rename(stagingContext(ctx), originalPath, path.Base(backupPath))
+		// Move the object into the hidden directory so the rollback backup does
+		// not require an extra copy for instant-rename backends.
+		_, err := fs.Move(stageCtx, originalPath, backupDir)
 		if err == nil {
 			backup.renamed = true
 			return backup, nil
 		}
 		if !errs.IsNotImplementError(err) && !errs.IsNotSupportError(err) {
-			return nil, errors.WithMessage(err, "failed to rename object into rollback backup")
+			if removeErr := removeIfExists(stagingContext(context.WithoutCancel(ctx)), backupDir); removeErr != nil {
+				log.Warnf("failed to remove unused rollback backup directory %s: %v", backupDir, removeErr)
+			}
+			return nil, errors.WithMessage(err, "failed to move object into rollback backup")
 		}
 	}
-	if _, err := fs.CopyTo(stagingContext(ctx), originalPath, path.Dir(originalPath), path.Base(backupPath)); err != nil {
-		return nil, cleanupAfterFailure(ctx, backupPath, errors.WithMessage(err, "failed to copy object into rollback backup"))
+	if _, err := fs.CopyTo(stageCtx, originalPath, backupDir, path.Base(originalPath)); err != nil {
+		return nil, cleanupAfterFailure(ctx, backupDir, errors.WithMessage(err, "failed to copy object into rollback backup"))
 	}
 	return backup, nil
 }
@@ -110,18 +137,19 @@ func (b *fileBackup) restore(ctx context.Context) error {
 		return err
 	}
 	if b.renamed {
-		if err := fs.Rename(ctx, b.backupPath, path.Base(b.originalPath)); err != nil {
+		if _, err := fs.Move(ctx, b.backupPath, path.Dir(b.originalPath)); err != nil {
 			return errors.WithMessagef(err, "failed to restore %s from %s", b.originalPath, b.backupPath)
+		}
+		if err := removeIfExists(stagingContext(ctx), b.backupDir); err != nil {
+			log.Warnf("failed to remove restore backup directory %s: %v", b.backupDir, err)
 		}
 		return nil
 	}
 	if _, err := fs.CopyTo(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), b.backupPath, path.Dir(b.originalPath), path.Base(b.originalPath)); err != nil {
 		return errors.WithMessagef(err, "failed to restore %s from %s", b.originalPath, b.backupPath)
 	}
-	if err := fs.Remove(stagingContext(ctx), b.backupPath); err != nil {
-		if !errs.IsObjectNotFound(err) {
-			log.Warnf("failed to remove restored WebDAV backup %s: %v", b.backupPath, err)
-		}
+	if err := removeIfExists(stagingContext(ctx), b.backupDir); err != nil {
+		log.Warnf("failed to remove restored WebDAV backup %s: %v", b.backupDir, err)
 	}
 	return nil
 }
@@ -130,37 +158,58 @@ func (b *fileBackup) discard(ctx context.Context) {
 	if b == nil {
 		return
 	}
-	if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), b.backupPath); err != nil {
-		log.Warnf("failed to remove WebDAV backup %s: %v", b.backupPath, err)
+	if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), b.backupDir); err != nil {
+		log.Warnf("failed to remove WebDAV backup %s: %v", b.backupDir, err)
 	}
 }
 
-func installStagedObject(ctx context.Context, stagePath, dstDir, dstName string) error {
-	if err := fs.Rename(ctx, stagePath, dstName); err == nil {
-		return nil
-	} else if !errs.IsNotImplementError(err) && !errs.IsNotSupportError(err) {
+// installStagedObject publishes an object staged inside stageDir as dstDir/dstName.
+// The final move keeps the caller context so the published target triggers the
+// normal cache and update hooks exactly once.
+func installStagedObject(ctx context.Context, stagePath, stageDir, dstDir, dstName string) error {
+	if path.Base(stagePath) != dstName {
+		err := fs.Rename(ctx, stagePath, dstName)
+		if err == nil {
+			stagePath = path.Join(stageDir, dstName)
+		} else if errs.IsNotImplementError(err) || errs.IsNotSupportError(err) {
+			copyCtx := context.WithValue(ctx, conf.NoTaskKey, struct{}{})
+			if _, err := fs.CopyTo(copyCtx, stagePath, dstDir, dstName); err != nil {
+				return err
+			}
+			if err := fs.Remove(stagingContext(context.WithoutCancel(ctx)), stageDir); err != nil {
+				log.Warnf("failed to remove installed WebDAV staging directory %s: %v", stageDir, err)
+			}
+			return nil
+		} else {
+			return err
+		}
+	}
+	moveCtx := context.WithValue(ctx, conf.NoTaskKey, struct{}{})
+	if _, err := fs.Move(moveCtx, stagePath, dstDir); err != nil {
 		return err
 	}
-	copyCtx := context.WithValue(ctx, conf.NoTaskKey, struct{}{})
-	if _, err := fs.CopyTo(copyCtx, stagePath, dstDir, dstName); err != nil {
-		return err
-	}
-	if err := fs.Remove(stagingContext(context.WithoutCancel(ctx)), stagePath); err != nil {
-		log.Warnf("failed to remove installed WebDAV staging object %s: %v", stagePath, err)
+	if err := fs.Remove(stagingContext(context.WithoutCancel(ctx)), stageDir); err != nil {
+		log.Warnf("failed to remove installed WebDAV staging directory %s: %v", stageDir, err)
 	}
 	return nil
 }
 
 func copyWithRollback(ctx context.Context, src, dstDir, dstName string, dstExisted, shallow bool) (*fileMutation, error) {
-	stagePath := path.Join(dstDir, ".openlist-copy-"+uuid.NewString())
+	// The staging object keeps the source name inside a hidden directory, so
+	// backends that rewrite a renamed file's extension cannot corrupt it.
+	stageDir := path.Join(dstDir, copyDirPrefix+uuid.NewString())
 	var err error
+	if err := fs.MakeDir(stagingContext(ctx), stageDir); err != nil {
+		return nil, cleanupAfterFailure(ctx, stageDir, errors.WithMessage(err, "failed to create COPY staging directory"))
+	}
+	stagePath := path.Join(stageDir, path.Base(src))
 	if shallow {
 		err = fs.MakeDir(stagingContext(ctx), stagePath)
 	} else {
-		_, err = fs.CopyTo(stagingContext(ctx), src, dstDir, path.Base(stagePath))
+		_, err = fs.CopyTo(stagingContext(ctx), src, stageDir, path.Base(src))
 	}
 	if err != nil {
-		return nil, cleanupAfterFailure(ctx, stagePath, err)
+		return nil, cleanupAfterFailure(ctx, stageDir, err)
 	}
 	dstPath := path.Join(dstDir, dstName)
 	var dstBackup *fileBackup
@@ -168,26 +217,26 @@ func copyWithRollback(ctx context.Context, src, dstDir, dstName string, dstExist
 		var err error
 		dstBackup, err = newFileBackup(ctx, dstPath, false)
 		if err != nil {
-			return nil, cleanupAfterFailure(ctx, stagePath, err)
+			return nil, cleanupAfterFailure(ctx, stageDir, err)
 		}
 		if !dstBackup.renamed {
 			if err := removeIfExists(ctx, dstPath); err != nil {
-				mutation := copyMutation(ctx, dstPath, stagePath, dstBackup)
+				mutation := copyMutation(ctx, dstPath, stageDir, stagePath, dstBackup)
 				return mutation, errors.WithMessage(err, "failed to remove destination after creating rollback copy")
 			}
 		}
 	}
-	mutation := copyMutation(ctx, dstPath, stagePath, dstBackup)
-	if err := installStagedObject(ctx, stagePath, dstDir, dstName); err != nil {
+	mutation := copyMutation(ctx, dstPath, stageDir, stagePath, dstBackup)
+	if err := installStagedObject(ctx, stagePath, stageDir, dstDir, dstName); err != nil {
 		return mutation, errors.WithMessage(err, "failed to install staged COPY")
 	}
 	return mutation, nil
 }
 
-func copyMutation(ctx context.Context, dstPath, stagePath string, dstBackup *fileBackup) *fileMutation {
-	paths := []string{stagePath}
+func copyMutation(ctx context.Context, dstPath, stageDir, stagePath string, dstBackup *fileBackup) *fileMutation {
+	paths := []string{stageDir}
 	if dstBackup != nil {
-		paths = append(paths, dstBackup.backupPath)
+		paths = append(paths, dstBackup.backupDir)
 	}
 	return &fileMutation{
 		backupPaths: paths,
@@ -199,14 +248,14 @@ func copyMutation(ctx context.Context, dstPath, stagePath string, dstBackup *fil
 			if err := dstBackup.restore(ctx); err != nil {
 				rollbackErrs = append(rollbackErrs, err)
 			}
-			if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), stagePath); err != nil {
+			if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), stageDir); err != nil {
 				rollbackErrs = append(rollbackErrs, err)
 			}
 			return stderrors.Join(rollbackErrs...)
 		},
 		finalize: func() {
-			if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), stagePath); err != nil {
-				log.Warnf("failed to remove WebDAV COPY staging object %s: %v", stagePath, err)
+			if err := removeIfExists(stagingContext(context.WithoutCancel(ctx)), stageDir); err != nil {
+				log.Warnf("failed to remove WebDAV COPY staging directory %s: %v", stageDir, err)
 			}
 			dstBackup.discard(ctx)
 		},
@@ -241,9 +290,9 @@ func moveWithRollback(ctx context.Context, src, dst, dstDir, srcDir, srcName, ds
 }
 
 func moveMutation(ctx context.Context, dst, dstDir, srcName, dstName string, srcBackup, dstBackup *fileBackup) *fileMutation {
-	paths := []string{srcBackup.backupPath}
+	paths := []string{srcBackup.backupDir}
 	if dstBackup != nil {
-		paths = append(paths, dstBackup.backupPath)
+		paths = append(paths, dstBackup.backupDir)
 	}
 	return &fileMutation{
 		backupPaths: paths,

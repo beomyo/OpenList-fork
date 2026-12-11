@@ -31,6 +31,7 @@ export const Copy = () => {
   const [overwrite, setOverwrite] = createSignal(false)
   const [skipExisting, setSkipExisting] = createSignal(false)
   const [merge, setMerge] = createSignal(false)
+  const [dedup, setDedup] = createSignal(false)
   const [followSeed, setFollowSeed] = createSignal(false)
   const handler = (name: string) => {
     if (name === "copy") {
@@ -38,6 +39,7 @@ export const Copy = () => {
       setOverwrite(false)
       setSkipExisting(false)
       setMerge(false)
+      setDedup(false)
       setFollowSeed(false)
     }
   }
@@ -90,6 +92,13 @@ export const Copy = () => {
           </Checkbox>
           <Checkbox
             mr="auto"
+            checked={dedup()}
+            onChange={() => setDedup(!dedup())}
+          >
+            {t("home.conflict_policy.dedup")}
+          </Checkbox>
+          <Checkbox
+            mr="auto"
             checked={followSeed()}
             disabled={selectedObjs().some((obj) => obj.is_dir)}
             onChange={() => setFollowSeed(!followSeed())}
@@ -107,6 +116,7 @@ export const Copy = () => {
           skipExisting(),
           merge(),
           followSeed(),
+          dedup(),
         )
         handleRespWithNotifySuccess(resp, () => {
           refresh()

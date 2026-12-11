@@ -48,6 +48,9 @@ type FileTransferTask struct {
 	TaskData
 	TaskType taskType
 	groupID  string
+	// dedup 是本次复制请求共享的排重索引（仅复制时可能非空）。
+	// 运行期共享，不参与持久化；恢复的任务没有索引，会正常复制。
+	dedup *CopyDedup
 }
 
 func (t *FileTransferTask) GetName() string {
@@ -157,17 +160,28 @@ func copyNamedInStorage(ctx context.Context, storage driver.Driver, srcPath, dst
 	}
 	srcName := stdpath.Base(srcPath)
 	stageObjPath := namedCopyStageObjectPath(stageDirPath, srcPath, "")
-	if srcName != dstName {
-		if err := op.Rename(stageCtx, storage, stageObjPath, dstName); err != nil {
-			return errors.WithMessage(err, "failed rename object in staging directory")
-		}
-		stageObjPath = namedCopyStageObjectPath(stageDirPath, srcPath, dstName)
-	}
 	// Staging operations suppress hooks so intermediate paths stay invisible.
 	// The final move intentionally uses the caller context to publish the target
 	// and trigger the normal cache/update hooks exactly once.
+	//
+	// The object is moved out under its source name and renamed at the
+	// destination afterwards: renaming it inside the staging directory first
+	// would hand the backend a name it may rewrite (115 replaces a file name
+	// that has no extension with the file's real extension), leaving the
+	// follow-up move to look for a name that no longer exists.
 	if err := op.Move(ctx, storage, stageObjPath, dstDirPath); err != nil {
 		return errors.WithMessage(err, "failed move copied object from staging directory")
+	}
+	if srcName != dstName {
+		published := stdpath.Join(dstDirPath, srcName)
+		if err := op.Rename(ctx, storage, published, dstName); err != nil {
+			// Do not leave a copy under the source name when the caller asked
+			// for another name.
+			if removeErr := op.Remove(stageCtx, storage, published); removeErr != nil {
+				log.WithError(removeErr).Warnf("failed to remove copy published under %s", published)
+			}
+			return errors.WithMessage(err, "failed rename copied object in destination directory")
+		}
 	}
 	if err := removeStage(); err != nil {
 		return errors.WithMessagef(err, "failed remove copy staging directory %s; cleanup will be retried", stageDirPath)
@@ -240,6 +254,11 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, ds
 			}
 			return err
 		}
+		if d := sharedCopyDedup(ctx); d != nil {
+			t.dedup = d
+		} else {
+			t.dedup = inlineCopyDedup(ctx, taskType, dstDirPath)
+		}
 		t.Base.SetCtx(ctx)
 		err = t.RunWithNextTaskCallback(callback)
 		if err == nil {
@@ -252,6 +271,14 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, ds
 		return nil, err
 	}
 
+	// 启用排重时，顶层任务负责持有本次请求的索引；索引仍在后台构建，
+	// 任务先登记，让界面能看到「收集目标视频」进度，不必等扫描完才出现任务。
+	if (taskType == copy || taskType == merge) && copyDedupRequested(ctx) {
+		if t.dedup = sharedCopyDedup(ctx); t.dedup == nil {
+			t.dedup = NewCopyDedup(ctx, dstDirPath)
+		}
+	}
+
 	t.Creator, _ = ctx.Value(conf.UserKey).(*model.User)
 	t.ApiUrl = conf.GetApiUrl(ctx)
 	if taskType == copy || taskType == merge {
@@ -261,6 +288,18 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, ds
 		MoveTaskManager.Add(t)
 	}
 	return t, nil
+}
+
+// newDedup 仅在本次请求启用了排重（上下文带标记）时创建索引；
+// 未启用时返回 nil，复制逻辑与原来完全一致。
+func (t *FileTransferTask) newDedup() *CopyDedup {
+	if !copyDedupRequested(t.Ctx()) {
+		return nil
+	}
+	if d := sharedCopyDedup(t.Ctx()); d != nil {
+		return d
+	}
+	return NewCopyDedup(t.Ctx(), stdpath.Join(t.DstStorageMp, t.DstActualPath))
 }
 
 func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransferTask) error) error {
@@ -284,6 +323,20 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 		if err := op.MakeDir(t.Ctx(), t.DstStorage, dstActualPath); err != nil {
 			return errors.WithMessagef(err, "failed create dst dir [%s]", dstActualPath)
 		}
+		// 复制排重：本次请求的顶层任务负责收集「目标文件夹（递归）」里的视频，
+		// 构建一次索引后传给所有子任务。目标就是用户选中的 D 文件夹，
+		// 而不是 D 下面按源文件夹新建的那个子目录。
+		// 子任务没有自己的索引，要等顶层任务构建好后随任务一起传下去。
+		if (t.TaskType == copy || t.TaskType == merge) && t.dedup == nil {
+			t.dedup = t.newDedup()
+		}
+		if t.dedup != nil {
+			t.Status = "collecting destination videos for dedup"
+			_ = t.dedup.waitReady()
+			if t.Ctx().Err() != nil {
+				return t.Ctx().Err()
+			}
+		}
 		existedObjs := make(map[string]bool)
 		if t.TaskType == merge {
 			dstObjs, err := op.List(t.Ctx(), t.DstStorage, dstActualPath, model.ListArgs{})
@@ -302,6 +355,12 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 			}
 		}
 
+		// 排重索引还没构建完时，子任务会继承「收集目标视频」的状态，
+		// 让用户在任务列表里看到进度而不是空状态。
+		childStatus := ""
+		if t.dedup != nil && t.dedup.Pending() {
+			childStatus = t.Status
+		}
 		for _, obj := range objs {
 			if err := t.Ctx().Err(); err != nil {
 				return err
@@ -325,8 +384,10 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 					DstActualPath: dstActualPath,
 					SrcStorageMp:  t.SrcStorageMp,
 					DstStorageMp:  t.DstStorageMp,
+					Status:        childStatus,
 				},
 				groupID: t.groupID,
+				dedup:   t.dedup,
 			})
 			if err != nil {
 				return err
@@ -334,6 +395,15 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 		}
 		t.Status = fmt.Sprintf("src object is dir, added all %s tasks of objs", t.TaskType)
 		return nil
+	}
+
+	// 复制排重：目标里已有「大小 + 时长」都一致的视频时跳过复制。
+	// 读取时长要访问网络，放到后台别处执行，这里只做本地索引比对。
+	if (t.TaskType == copy || t.TaskType == merge) && t.dedup != nil {
+		if t.dedup.shouldSkip(stdpath.Join(t.SrcStorageMp, t.SrcActualPath), srcObj.GetName(), srcObj.GetSize()) {
+			t.Status = dedupSkipStatus()
+			return nil
+		}
 	}
 
 	t.Status = "getting src object link"
