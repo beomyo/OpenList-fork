@@ -64,5 +64,13 @@
     "status": "状态",
     "err": "错误"
   },
-  "show_only_mine": "只显示我的任务"
+  "show_only_mine": "只显示我的任务",
+  "skipped": "已跳过",
+  "skipped_hint": "任务被跳过，没有传输数据",
+  "summary": {
+    "active": "进行中：{{count}}",
+    "speed": "总速度",
+    "bytes": "已传输",
+    "skipped": "已跳过：{{count}}"
+  }
 }

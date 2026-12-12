@@ -1,0 +1,1 @@
+(function(){System.register([`./store-legacy-B94C2Bs3.js`,`./Upload-legacy-s2B8uDQr.js`],function(e,t){var n,r,i,a;return{setters:[function(e){n=e.Bn,r=e.vi,i=e.xa},function(e){a=e.default}],execute:function(){e(`default`,()=>i(r,{justifyContent:`center`,h:`100vh`,get children(){return i(n,{w:`$md`,get children(){return i(a,{})}})}}))}}})})();

@@ -1,1 +1,0 @@
-import{E as e,H as t,ba as n,xn as r}from"./store-reVhrf6Y.js";import{st as i,zt as a}from"./components-C42yp8ou.js";var o=()=>{let[o]=t();return n(a,{get loading(){return o.loading},get children(){return n(i,{get children(){return o()?.content},get ext(){return r(e.obj.name)},toc:!0})}})};export{o as default};

@@ -1,0 +1,1 @@
+import{X as e,vi as t,xa as n}from"./store-DVTKjpm5.js";import{c as r,o as i,s as a}from"./helper-c-OYhMwh.js";var o=()=>(e(`manage.sidemenu.seed_tasks`),n(t,{w:`$full`,alignItems:`start`,spacing:`$4`,get children(){return[n(r,{type:`seed_generate`,get nameAnalyzer(){return i()}}),n(r,{type:`seed_save`,get nameAnalyzer(){return a()}})]}}));export{o as default};

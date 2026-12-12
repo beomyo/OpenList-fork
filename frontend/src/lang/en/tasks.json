@@ -64,5 +64,13 @@
     "status": "Status",
     "err": "Error"
   },
-  "show_only_mine": "Show only my tasks"
+  "show_only_mine": "Show only my tasks",
+  "skipped": "Skipped",
+  "skipped_hint": "This task was skipped, no data was transferred",
+  "summary": {
+    "active": "Active: {{count}}",
+    "speed": "Total speed",
+    "bytes": "Transferred",
+    "skipped": "Skipped: {{count}}"
+  }
 }

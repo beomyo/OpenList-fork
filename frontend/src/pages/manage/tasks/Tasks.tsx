@@ -22,7 +22,7 @@ import {
 import { Paginator } from "~/components"
 import { useFetch, useT } from "~/hooks"
 import { PEmptyResp, PResp, TaskInfo } from "~/types"
-import { handleResp, notify, r } from "~/utils"
+import { formatSpeed, getFileSize, handleResp, notify, r } from "~/utils"
 import { TaskCol, cols, Task, TaskOrderBy, TaskLocal } from "./Task"
 import { me } from "~/store"
 
@@ -186,6 +186,27 @@ export const Tasks = (props: TasksProps) => {
   const filteredTask = createMemo(() => {
     return tasks().filter(taskFilter())
   })
+  // 汇总正在传输的任务：总速度与总进度，方便一眼看到整批复制的状况。
+  const summary = createMemo(() => {
+    let speed = 0
+    let done = 0
+    let total = 0
+    let active = 0
+    let skipped = 0
+    for (const task of filteredTask()) {
+      if (task.skipped) {
+        skipped++
+        continue
+      }
+      total += task.total_bytes
+      done += task.done_bytes
+      if (task.state === 1) {
+        active++
+        speed += task.speed
+      }
+    }
+    return { speed, done, total, active, skipped }
+  })
   const allSelected = createMemo(() =>
     filteredTask()
       .map((task) => task.local.selected)
@@ -281,6 +302,25 @@ export const Tasks = (props: TasksProps) => {
   return (
     <VStack w="$full" alignItems="start" spacing="$2">
       <Heading size="lg">{t(`tasks.${props.done}`)}</Heading>
+      <Show when={props.done === "undone" && filteredTask().length > 0}>
+        <HStack gap="$4" flexWrap="wrap" fontSize="$sm" color="$neutral11">
+          <Text>{t(`tasks.summary.active`, { count: summary().active })}</Text>
+          <Text>
+            {t(`tasks.summary.speed`)}: {formatSpeed(summary().speed)}
+          </Text>
+          <Show when={summary().total > 0}>
+            <Text>
+              {t(`tasks.summary.bytes`)}: {getFileSize(summary().done)} /{" "}
+              {getFileSize(summary().total)}
+            </Text>
+          </Show>
+          <Show when={summary().skipped > 0}>
+            <Text>
+              {t(`tasks.summary.skipped`, { count: summary().skipped })}
+            </Text>
+          </Show>
+        </HStack>
+      </Show>
       <HStack gap="$2" flexWrap="wrap">
         <Show when={props.done === "done"}>
           <Button colorScheme="accent" loading={loading()} onClick={refresh}>

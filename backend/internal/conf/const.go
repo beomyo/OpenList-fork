@@ -171,6 +171,8 @@ const (
 	TaskUploadThreadsNum                  = "upload_task_threads_num"
 	TaskCopyThreadsNum                    = "copy_task_threads_num"
 	TaskMoveThreadsNum                    = "move_task_threads_num"
+	TaskCopyMaxRetry                      = "copy_task_max_retry"
+	TaskMoveMaxRetry                      = "move_task_max_retry"
 	TaskDecompressDownloadThreadsNum      = "decompress_download_task_threads_num"
 	TaskDecompressUploadThreadsNum        = "decompress_upload_task_threads_num"
 	StreamMaxClientDownloadSpeed          = "max_client_download_speed"

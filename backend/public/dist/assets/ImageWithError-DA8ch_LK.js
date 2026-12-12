@@ -1,0 +1,1 @@
+import{Ma as e,ga as t,ka as n,mr as r,xa as i}from"./store-DVTKjpm5.js";var a=a=>{let[o,s]=n(!1);return i(t,{get when(){return!o()},get fallback(){return a.fallbackErr},get children(){return i(r,e(a,{onError:()=>{s(!0)}}))}})};export{a as t};

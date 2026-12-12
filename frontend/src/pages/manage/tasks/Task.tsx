@@ -15,10 +15,10 @@ import {
   Text,
   VStack,
 } from "@hope-ui/solid"
-import { createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { useT, useFetch } from "~/hooks"
 import { PEmptyResp } from "~/types"
-import { handleResp, notify, r } from "~/utils"
+import { formatSpeed, getFileSize, handleResp, notify, r } from "~/utils"
 import { TaskAttribute, TaskLocalSetter, TasksProps } from "./Tasks"
 import { me } from "~/store"
 
@@ -68,8 +68,17 @@ const Creator = (props: { name: string; role: number }) => {
   )
 }
 
-export const TaskState = (props: { state: number }) => {
+export const TaskState = (props: { state: number; skipped?: boolean }) => {
   const t = useT()
+  // 跳过的任务在后端仍是「成功」，但界面必须显示「跳过」，
+  // 否则用户会以为文件真的被复制/移动了。
+  if (props.skipped) {
+    return (
+      <Badge colorScheme="warning" title={t(`tasks.skipped_hint`)}>
+        {t(`tasks.skipped`)}
+      </Badge>
+    )
+  }
   return (
     <Badge colorScheme={StateMap[props.state] ?? "info"}>
       {t(`tasks.state.${props.state}`)}
@@ -93,7 +102,7 @@ export const cols: TaskCol[] = [
   },
   { name: "creator", textAlign: "center", w: me().role === 2 ? "100px" : "0" },
   { name: "state", textAlign: "center", w: "100px" },
-  { name: "progress", textAlign: "left", w: "140px" },
+  { name: "progress", textAlign: "left", w: "160px" },
   { name: "speed", textAlign: "center", w: "100px" },
   { name: "operation", textAlign: "right", w: "220px" },
 ]
@@ -139,19 +148,16 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
     props.end_time === null
       ? new Date().getTime()
       : new Date(props.end_time).getTime()
-  let speedText = "-"
   const parseSpeedText = (timeDelta: number, lengthDelta: number) => {
-    let delta = lengthDelta / timeDelta
-    const units = ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s", "EiB/s"]
-    const k = 1024
-    let unit_i = 0
-    while (unit_i < units.length - 1 && delta >= k) {
-      delta /= k
-      unit_i++
-    }
-    return `${delta.toFixed(2)} ${units[unit_i]}`
+    if (timeDelta <= 0 || lengthDelta <= 0) return "-"
+    return formatSpeed(lengthDelta / timeDelta)
   }
-  if (props.done) {
+  // 运行中的任务直接用后端实时速度；已完成的任务按「总量 / 耗时」算平均速度。
+  const speedText = createMemo(() => {
+    if (props.skipped) return "-"
+    if (!props.done) {
+      return formatSpeed(props.speed)
+    }
     if (
       props.start_time !== props.end_time &&
       props.progress > 0 &&
@@ -159,17 +165,21 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
     ) {
       const timeDelta = (endTime - startTime) / 1000
       const lengthDelta = (props.total_bytes * props.progress) / 100
-      speedText = parseSpeedText(timeDelta, lengthDelta)
+      return parseSpeedText(timeDelta, lengthDelta)
     }
-  } else if (
-    props.prevProgress !== undefined &&
-    props.prevFetchTime !== undefined
-  ) {
-    const timeDelta = (props.curFetchTime - props.prevFetchTime) / 1000
-    const lengthDelta =
-      ((props.progress - props.prevProgress) * props.total_bytes) / 100
-    speedText = parseSpeedText(timeDelta, lengthDelta)
-  }
+    return "-"
+  })
+  // 进度条旁显示「已传 / 总量」，让用户看到每个文件的实际进度。
+  const sizeText = createMemo(() => {
+    if (!props.total_bytes) return ""
+    const done = Math.max(0, props.done_bytes)
+    // 已传输字节没记录（重启恢复的任务）或已完成时只显示总量，
+    // 避免出现「- / 57.22M」这种看起来像出错的内容。
+    if (done <= 0 || (props.done && props.progress >= 100)) {
+      return getFileSize(props.total_bytes)
+    }
+    return `${getFileSize(done)} / ${getFileSize(props.total_bytes)}`
+  })
   return (
     <Show when={!deleted()}>
       <HStack w="$full" p="$2">
@@ -204,20 +214,28 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
           </Center>
         </Show>
         <Center w={cols[2].w}>
-          <TaskState state={props.state} />
+          <TaskState state={props.state} skipped={props.skipped} />
         </Center>
-        <Progress
-          w={cols[3].w}
-          trackColor="$info3"
-          rounded="$full"
-          size="sm"
-          value={props.progress}
-          mr="$1"
-        >
-          <ProgressIndicator color="$info8" rounded="$md" />
-          {/* <ProgressLabel /> */}
-        </Progress>
-        <Center w={cols[1].w}>
+        <VStack w={cols[3].w} spacing="$1" alignItems="start">
+          <Progress
+            w="$full"
+            trackColor="$info3"
+            rounded="$full"
+            size="sm"
+            value={props.skipped ? 100 : props.progress}
+          >
+            <ProgressIndicator
+              color={props.skipped ? "$warning8" : "$info8"}
+              rounded="$md"
+            />
+          </Progress>
+          <Show when={sizeText() !== ""}>
+            <Text size="xs" color="$neutral9" css={{ whiteSpace: "nowrap" }}>
+              {sizeText()}
+            </Text>
+          </Show>
+        </VStack>
+        <Center w={cols[4].w}>
           <Text
             size="sm"
             css={{
@@ -226,7 +244,7 @@ export const Task = (props: TaskAttribute & TasksProps & TaskLocalSetter) => {
               textOverflow: "ellipsis",
             }}
           >
-            {speedText}
+            {speedText()}
           </Text>
         </Center>
         <Flex w={cols[5].w} gap="$1">

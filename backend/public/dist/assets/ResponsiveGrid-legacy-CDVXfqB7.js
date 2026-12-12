@@ -1,0 +1,1 @@
+(function(){System.register([`./store-legacy-B94C2Bs3.js`],function(e,t){var n,r,i;return{setters:[function(e){n=e.p,r=e.sr,i=e.xa}],execute:function(){e(`t`,e=>{let t=n(`settings_layout`),a;return t===`responsive`&&(a=`repeat(auto-fill, minmax(424px, 1fr))`),i(r,{w:`$full`,gap:`$2`,templateColumns:{"@initial":`1fr`,"@lg":a},get children(){return e.children}})})}}})})();

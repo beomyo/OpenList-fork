@@ -49,6 +49,7 @@ func (t *TransferTask) Run() error {
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
 	defer func() { t.SetEndTime(time.Now()) }()
+	t.ResetTransferStats()
 	if t.SrcStorage == nil {
 		if t.DeletePolicy == UploadDownloadStream {
 			rr, err := stream.GetRangeReaderFromLink(t.GetTotalBytes(), &model.Link{URL: t.Url})
@@ -73,7 +74,10 @@ func (t *TransferTask) Run() error {
 				Mimetype: mimetype,
 				Closers:  utils.NewClosers(r),
 			}
-			return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, s, t.SetProgress)
+			counted := task.NewCountingFileStreamer(s, s.GetSize(), func(done, _ int64) {
+				t.SetDoneBytes(done)
+			})
+			return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
 		}
 		return transferStdPath(t)
 	}
@@ -237,7 +241,10 @@ func transferStdFile(t *TransferTask) error {
 		Closers:  utils.NewClosers(rc),
 	}
 	t.SetTotalBytes(info.Size())
-	err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, s, t.SetProgress)
+	counted := task.NewCountingFileStreamer(s, info.Size(), func(done, _ int64) {
+		t.SetDoneBytes(done)
+	})
+	err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
 	if err != nil {
 		return err
 	}

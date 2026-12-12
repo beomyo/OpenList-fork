@@ -28,6 +28,11 @@ type TaskInfo struct {
 	EndTime     *time.Time  `json:"end_time"`
 	TotalBytes  int64       `json:"total_bytes"`
 	Error       string      `json:"error"`
+	// Speed 是当前传输速度（字节/秒），DoneBytes 是本次运行已传输的字节数，
+	// Skipped 表示任务被跳过（例如复制排重命中）而不是真正完成。
+	Speed     float64 `json:"speed"`
+	DoneBytes int64   `json:"done_bytes"`
+	Skipped   bool    `json:"skipped"`
 }
 
 func getTaskInfo[T task.TaskExtensionInfo](task T) TaskInfo {
@@ -58,6 +63,9 @@ func getTaskInfo[T task.TaskExtensionInfo](task T) TaskInfo {
 		EndTime:     task.GetEndTime(),
 		TotalBytes:  task.GetTotalBytes(),
 		Error:       errMsg,
+		Speed:       task.GetSpeed(),
+		DoneBytes:   task.GetDoneBytes(),
+		Skipped:     task.GetSkipped(),
 	}
 }
 

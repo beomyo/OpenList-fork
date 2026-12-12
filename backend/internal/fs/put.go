@@ -38,7 +38,12 @@ func (t *UploadTask) Run() error {
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
 	defer func() { t.SetEndTime(time.Now()) }()
-	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.storage, t.dstDirActualPath, t.file, t.SetProgress)
+	t.ResetTransferStats()
+	// 进度以驱动的回调为准，速度按源被读出的字节统计。
+	counted := task.NewCountingFileStreamer(t.file, t.file.GetSize(), func(done, _ int64) {
+		t.SetDoneBytes(done)
+	})
+	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.storage, t.dstDirActualPath, counted, t.SetProgress)
 }
 
 func (t *UploadTask) OnSucceeded() {

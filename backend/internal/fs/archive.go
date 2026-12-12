@@ -258,7 +258,11 @@ func (t *ArchiveContentUploadTask) RunWithNextTaskCallback(f func(nextTask *Arch
 		}
 		fs.Closers.Add(file)
 		t.status = "uploading"
-		err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.dstStorage, t.DstActualPath, fs, t.SetProgress)
+		t.ResetTransferStats()
+		counted := task.NewCountingFileStreamer(fs, info.Size(), func(done, _ int64) {
+			t.SetDoneBytes(done)
+		})
+		err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.dstStorage, t.DstActualPath, counted, t.SetProgress)
 		if err != nil {
 			return err
 		}

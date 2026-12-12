@@ -12,6 +12,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/internal/task"
 	"github.com/OpenListTeam/OpenList/v4/internal/task_group"
@@ -74,6 +75,9 @@ func (t *FileTransferTask) Run() error {
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
 	defer func() { t.SetEndTime(time.Now()) }()
+	// 每次真正执行（含自动重试）都重新计时，避免速度沿用上一轮的样本。
+	t.ResetTransferStats()
+	t.SetSkipped(false)
 	return t.RunWithNextTaskCallback(func(nextTask *FileTransferTask) error {
 		task_group.TransferCoordinator.AddTask(t.groupID, nil)
 		if t.TaskType == copy || t.TaskType == merge {
@@ -89,6 +93,8 @@ func (t *FileTransferTask) OnSucceeded() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
 }
 
+// OnFailed 只在自动重试全部用尽（或错误不可重试）时被 tache 调用，
+// 所以这里结算一次即可，重试期间组计数保持不变。
 func (t *FileTransferTask) OnFailed() {
 	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
 }
@@ -281,6 +287,12 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath, ds
 
 	t.Creator, _ = ctx.Value(conf.UserKey).(*model.User)
 	t.ApiUrl = conf.GetApiUrl(ctx)
+	// 自动重试次数在任务创建时确定：设置项改了只影响之后新建的任务。
+	if taskType == move {
+		t.SetRetry(0, setting.GetInt(conf.TaskMoveMaxRetry, conf.Conf.Tasks.Move.MaxRetry))
+	} else {
+		t.SetRetry(0, setting.GetInt(conf.TaskCopyMaxRetry, conf.Conf.Tasks.Copy.MaxRetry))
+	}
 	if taskType == copy || taskType == merge {
 		CopyTaskManager.Add(t)
 	} else {
@@ -402,6 +414,9 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 	if (t.TaskType == copy || t.TaskType == merge) && t.dedup != nil {
 		if t.dedup.shouldSkip(stdpath.Join(t.SrcStorageMp, t.SrcActualPath), srcObj.GetName(), srcObj.GetSize()) {
 			t.Status = dedupSkipStatus()
+			// 任务照常算成功，但要标记为跳过：界面上「跳过」不能显示成「完成」。
+			t.SetSkipped(true)
+			t.SetProgress(100)
 			return nil
 		}
 	}
@@ -461,7 +476,11 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 			file.Add(f)
 			videothumb.Wait115(t.Ctx(), t.DstStorage, dstName)
 			t.Status = "uploading"
-			putErr := op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, file, func(p float64) {
+			// 上传阶段同样按源被读出的字节计速度；进度仍以驱动的回调为准并映射到后 50%。
+			counted := task.NewCountingFileStreamer(file, file.GetSize(), func(done, _ int64) {
+				t.SetDoneBytes(done)
+			})
+			putErr := op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, func(p float64) {
 				t.SetProgress(50 + p/2)
 			})
 			if putErr != nil {
@@ -479,7 +498,11 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 
 	videothumb.Wait115(t.Ctx(), t.DstStorage, dstName)
 	t.Status = "uploading"
-	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, ss, t.SetProgress)
+	// 驱动是否回调进度因存储而异（有的完全不回调），速度统一按「源被读出的字节」计。
+	counted := task.NewCountingFileStreamer(ss, ss.GetSize(), func(done, _ int64) {
+		t.SetDoneBytes(done)
+	})
+	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
 }
 
 // copyStreamToCapture 把源流写入本地临时文件，并把进度映射到整个复制任务的前 50%。
@@ -497,6 +520,7 @@ func copyStreamToCapture(ctx context.Context, t *FileTransferTask, reader io.Rea
 				return werr
 			}
 			written += int64(n)
+			t.SetDoneBytes(written)
 			if total > 0 {
 				t.SetProgress(float64(written) / float64(total) * 50)
 			}

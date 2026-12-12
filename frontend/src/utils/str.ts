@@ -23,6 +23,25 @@ export function getFileSize(size: number) {
   return (size / Math.pow(num, 4)).toFixed(2) + "T" //T
 }
 
+/**
+ * 把字节/秒格式化成可读的速度文本（B/s、KiB/s …）。
+ * 非正数或非有限值返回 "-"，用于任务列表还没拿到速度样本的时刻。
+ */
+export function formatSpeed(bytesPerSecond: number) {
+  if (!bytesPerSecond || !isFinite(bytesPerSecond) || bytesPerSecond <= 0) {
+    return "-"
+  }
+  const units = ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s", "EiB/s"]
+  const k = 1024
+  let value = bytesPerSecond
+  let unit = 0
+  while (unit < units.length - 1 && value >= k) {
+    value /= k
+    unit++
+  }
+  return `${value.toFixed(2)} ${units[unit]}`
+}
+
 const full = (p: number) => {
   return p < 10 ? "0" + p : p
 }

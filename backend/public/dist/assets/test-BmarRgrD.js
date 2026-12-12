@@ -1,1 +1,0 @@
-import{_i as e,ba as t,zn as n}from"./store-reVhrf6Y.js";import r from"./Upload-ChtTe40a.js";var i=()=>t(e,{justifyContent:`center`,h:`100vh`,get children(){return t(n,{w:`$md`,get children(){return t(r,{})}})}});export{i as default};

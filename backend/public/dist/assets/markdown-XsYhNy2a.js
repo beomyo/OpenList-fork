@@ -1,0 +1,1 @@
+import{E as e,H as t,Sn as n,xa as r}from"./store-DVTKjpm5.js";import{st as i,zt as a}from"./components-Dmk0V7tW.js";var o=()=>{let[o]=t();return r(a,{get loading(){return o.loading},get children(){return r(i,{get children(){return o()?.content},get ext(){return n(e.obj.name)},toc:!0})}})};export{o as default};

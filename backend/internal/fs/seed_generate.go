@@ -756,6 +756,7 @@ func (t *SeedGenerateTask) Run() error {
 	}
 	params.OnProgress = func(read, total int64) {
 		t.SetTotalBytes(total)
+		t.SetDoneBytes(read)
 		if total <= 0 {
 			return
 		}

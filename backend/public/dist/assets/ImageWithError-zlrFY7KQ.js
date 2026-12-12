@@ -1,1 +1,0 @@
-import{Oa as e,ba as t,ha as n,ja as r,pr as i}from"./store-reVhrf6Y.js";var a=a=>{let[o,s]=e(!1);return t(n,{get when(){return!o()},get fallback(){return a.fallbackErr},get children(){return t(i,r(a,{onError:()=>{s(!0)}}))}})};export{a as t};
