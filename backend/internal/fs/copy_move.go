@@ -52,6 +52,8 @@ type FileTransferTask struct {
 	// dedup 是本次复制请求共享的排重索引（仅复制时可能非空）。
 	// 运行期共享，不参与持久化；恢复的任务没有索引，会正常复制。
 	dedup *CopyDedup
+	// thumbPending 表示本次复制视频时缩略图队列已满，复制成功后需要登记待补。
+	thumbPending bool
 }
 
 func (t *FileTransferTask) GetName() string {
@@ -445,55 +447,19 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 
 	// 视频复制时顺带保留本地副本，上传成功后交给后台生成缩略图和雪碧图。
 	if videothumb.ShouldCapture(dstName, ss.GetSize()) {
-		capture, capErr := videothumb.NewCapture(dstName)
-		if capErr != nil {
-			log.Warnf("[videothumb] %s：创建临时文件失败，改为普通复制（%v）", dstName, capErr)
-		} else {
-			t.Status = "copying to local temp for thumbnail"
-			err := copyStreamToCapture(t.Ctx(), t, ss, capture)
-			if closeErr := capture.CloseWriter(); err == nil {
-				err = closeErr
-			}
-			_ = ss.Close()
-			if err != nil {
-				capture.Remove()
-				return errors.WithMessagef(err, "failed cache [%s] locally for thumbnail", t.SrcActualPath)
-			}
-			f, openErr := capture.Open()
-			if openErr != nil {
-				capture.Remove()
-				return errors.WithMessagef(openErr, "failed reopen cached [%s]", t.SrcActualPath)
-			}
-			file := &stream.FileStream{
-				Obj: &model.Object{
-					Name:     dstName,
-					Size:     capture.Size(),
-					Modified: srcObj.ModTime(),
-				},
-				Reader:   f,
-				Mimetype: utils.GetMimeType(dstName),
-			}
-			file.Add(f)
-			videothumb.Wait115(t.Ctx(), t.DstStorage, dstName)
-			t.Status = "uploading"
-			// 上传阶段同样按源被读出的字节计速度；进度仍以驱动的回调为准并映射到后 50%。
-			counted := task.NewCountingFileStreamer(file, file.GetSize(), func(done, _ int64) {
-				t.SetDoneBytes(done)
-			})
-			putErr := op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, func(p float64) {
-				t.SetProgress(50 + p/2)
-			})
-			if putErr != nil {
-				capture.Remove()
-				return putErr
-			}
-			videothumb.Enqueue(&videothumb.Job{
-				LocalPath: capture.Path(),
-				VideoName: dstName,
-				DstDir:    stdpath.Join(t.DstStorageMp, t.DstActualPath),
-			})
+		handled, err := t.copyWithThumbnail(ss, srcObj, dstName)
+		if err != nil {
+			return err
+		}
+		if handled {
 			return nil
 		}
+		// 队列已满：不等待，直接走下面的普通复制。
+		// 缩略图生成比复制慢得多，在这里排队会把复制 worker 一起堵住，
+		// 导致后续所有文件都停在「排队中」。记入待补清单，复制完成后由后台
+		// 自动从目标文件补生成缩略图（不需要再手动刮削）。
+		log.Infof("[videothumb] %s：缩略图队列已满，先复制，稍后自动补生成缩略图", dstName)
+		t.thumbPending = true
 	}
 
 	videothumb.Wait115(t.Ctx(), t.DstStorage, dstName)
@@ -502,7 +468,82 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 	counted := task.NewCountingFileStreamer(ss, ss.GetSize(), func(done, _ int64) {
 		t.SetDoneBytes(done)
 	})
-	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
+	err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
+	if err == nil && t.thumbPending {
+		// 复制成功但没来得及生成缩略图：登记待补，后台会自动从目标文件生成。
+		videothumb.Pending().Add(stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName), stdpath.Join(t.DstStorageMp, t.DstActualPath))
+		videothumb.WakePending()
+	}
+	return err
+}
+
+// copyWithThumbnail 复制视频并保留本地副本，上传成功后把缩略图/雪碧图生成交给后台队列。
+//
+// 返回 handled=false 表示缩略图队列已满，没有执行任何操作，调用方应走普通复制。
+// 这里只做非阻塞的队列预留：缩略图生成很慢，不能让它拖住复制 worker。
+func (t *FileTransferTask) copyWithThumbnail(ss *stream.SeekableStream, srcObj model.Obj, dstName string) (handled bool, err error) {
+	if !videothumb.Acquire() {
+		return false, nil
+	}
+	release := true
+	defer func() {
+		if release {
+			videothumb.Release()
+		}
+	}()
+
+	capture, capErr := videothumb.NewCapture(dstName)
+	if capErr != nil {
+		log.Warnf("[videothumb] %s：创建临时文件失败，改为普通复制（%v）", dstName, capErr)
+		return false, nil
+	}
+	t.Status = "copying to local temp for thumbnail"
+	err = copyStreamToCapture(t.Ctx(), t, ss, capture)
+	if closeErr := capture.CloseWriter(); err == nil {
+		err = closeErr
+	}
+	_ = ss.Close()
+	if err != nil {
+		capture.Remove()
+		return true, errors.WithMessagef(err, "failed cache [%s] locally for thumbnail", t.SrcActualPath)
+	}
+	f, openErr := capture.Open()
+	if openErr != nil {
+		capture.Remove()
+		return true, errors.WithMessagef(openErr, "failed reopen cached [%s]", t.SrcActualPath)
+	}
+	file := &stream.FileStream{
+		Obj: &model.Object{
+			Name:     dstName,
+			Size:     capture.Size(),
+			Modified: srcObj.ModTime(),
+		},
+		Reader:   f,
+		Mimetype: utils.GetMimeType(dstName),
+	}
+	file.Add(f)
+	videothumb.Wait115(t.Ctx(), t.DstStorage, dstName)
+	t.Status = "uploading"
+	// 上传阶段同样按源被读出的字节计速度；进度仍以驱动的回调为准并映射到后 50%。
+	counted := task.NewCountingFileStreamer(file, file.GetSize(), func(done, _ int64) {
+		t.SetDoneBytes(done)
+	})
+	putErr := op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, func(p float64) {
+		t.SetProgress(50 + p/2)
+	})
+	if putErr != nil {
+		capture.Remove()
+		return true, putErr
+	}
+	// 前面预留的位置随任务一起交给后台队列，由 worker 处理完时归还。
+	release = false
+	videothumb.Enqueue(&videothumb.Job{
+		LocalPath:    capture.Path(),
+		VideoName:    dstName,
+		DstDir:       stdpath.Join(t.DstStorageMp, t.DstActualPath),
+		DstVideoPath: stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName),
+	})
+	return true, nil
 }
 
 // copyStreamToCapture 把源流写入本地临时文件，并把进度映射到整个复制任务的前 50%。

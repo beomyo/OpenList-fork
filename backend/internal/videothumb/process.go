@@ -13,6 +13,8 @@ type Job struct {
 	LocalPath string // 本地完整视频文件（处理完删除）
 	VideoName string // 目标文件名
 	DstDir    string // 目标目录的 OpenList 虚拟路径
+	// DstVideoPath 是目标处视频的完整虚拟路径，用于生成失败后登记补生成。
+	DstVideoPath string
 }
 
 // ArtifactNames 返回一个视频对应的缩略图/雪碧图文件名。duration<=0 时不加时长前缀。
@@ -27,7 +29,7 @@ func UploadArtifact(ctx context.Context, cfg Config, dstDir, name string, data [
 	return uploadArtifact(ctx, cfg, dstDir, name, data, false)
 }
 
-// Process 按脚本规则生成缩略图和雪碧图。
+// Process 按脚本规则生成缩略图和雪碧图（输入是复制时保留的本地副本）。
 func Process(ctx context.Context, job *Job) error {
 	cfg := LoadConfig()
 	if !cfg.Enabled || !IsVideo(job.VideoName) {
@@ -46,13 +48,84 @@ func Process(ctx context.Context, job *Job) error {
 	if duration <= 0 {
 		return videoError("noframe", "无法获取视频时长（ffprobe 失败且文件名没有时长前缀）", nil)
 	}
+	frames, err := ExtractFrames(ctx, cfg, job.LocalPath, SpritePositions(duration, FramePlanCount(duration)), cfg.Width, cfg.DecodeWorkers)
+	if err != nil {
+		return err
+	}
+	return writeArtifacts(ctx, cfg, artifactRequest{
+		VideoName: job.VideoName,
+		DstDir:    job.DstDir,
+		Duration:  duration,
+		Frames:    frames,
+		Started:   started,
+	})
+}
 
-	cols, rows, count := FramePlan(duration)
-	base := CacheBaseName(job.VideoName, duration)
+// FramePlanCount 返回给定时长需要抽取的帧数。
+func FramePlanCount(duration float64) int {
+	_, _, count := FramePlan(duration)
+	return count
+}
+
+// ProcessVirtual 从目标处的 OpenList 虚拟路径读取视频并生成缩略图/雪碧图。
+//
+// 用于复制时因为队列已满而跳过缩略图的情形：视频已经复制完成，
+// 稍后由补生成任务经本地流式代理读取目标文件补齐。
+func ProcessVirtual(ctx context.Context, cfg Config, videoPath, videoName, dstDir string, size int64) error {
+	if !cfg.Enabled || !IsVideo(videoName) {
+		return nil
+	}
+	started := time.Now()
+	duration := DurationFromName(videoName)
+	if duration <= 0 {
+		d, ok := probeVirtualDurationFast(ctx, cfg, videoPath, videoName, size)
+		if !ok {
+			d2, err := ProbeVirtualDuration(ctx, cfg, videoPath, size)
+			if err == nil {
+				d = d2
+			}
+		}
+		if d <= 0 {
+			return videoError("noframe", "无法获取视频时长", nil)
+		}
+		duration = d
+	}
+	proxyURL, release, err := OpenProxyURL(ctx, videoPath, size)
+	if err != nil {
+		return err
+	}
+	defer release()
+	frames, err := ExtractSourceFrames(ctx, cfg, FrameSource{Input: proxyURL},
+		SpritePositions(duration, FramePlanCount(duration)), cfg.Width, cfg.DecodeWorkers, nil)
+	if err != nil {
+		return err
+	}
+	return writeArtifacts(ctx, cfg, artifactRequest{
+		VideoName: videoName,
+		DstDir:    dstDir,
+		Duration:  duration,
+		Frames:    frames,
+		Started:   started,
+	})
+}
+
+type artifactRequest struct {
+	VideoName string
+	DstDir    string
+	Duration  float64
+	Frames    [][]byte
+	Started   time.Time
+}
+
+// writeArtifacts 根据已抽好的帧生成并上传缩略图与雪碧图，已存在的文件不重复上传。
+func writeArtifacts(ctx context.Context, cfg Config, req artifactRequest) error {
+	cols, rows, count := FramePlan(req.Duration)
+	_ = count
+	base := CacheBaseName(req.VideoName, req.Duration)
 	thumbName := base + ".jpg"
-	spriteName := SpriteName(job.VideoName, duration, rows)
+	spriteName := SpriteName(req.VideoName, req.Duration, rows)
 
-	storage, dir, err := resolveMirror(cfg, job.DstDir)
+	storage, dir, err := resolveMirror(cfg, req.DstDir)
 	if err != nil {
 		return err
 	}
@@ -63,35 +136,39 @@ func Process(ctx context.Context, job *Job) error {
 	needThumb := !existsNonzero(entries, thumbName)
 	needSprite := !existsNonzero(entries, spriteName)
 	if !needThumb && !needSprite {
-		log.Infof("[videothumb] %s：缩略图/雪碧图已存在，跳过", job.VideoName)
+		log.Infof("[videothumb] %s：缩略图/雪碧图已存在，跳过", req.VideoName)
 		return nil
 	}
-
-	positions := SpritePositions(duration, count)
-	log.Infof("[videothumb] %s：时长 %.1fs · 雪碧图 %dx%d（%d 帧）", job.VideoName, duration, cols, rows, count)
-	frames, err := ExtractFrames(ctx, cfg, job.LocalPath, positions, cfg.Width, cfg.DecodeWorkers)
-	if err != nil {
-		return err
+	if len(req.Frames) < count {
+		return videoError("noframe", fmt.Sprintf("帧数不足：需要 %d，实际 %d", count, len(req.Frames)), nil)
 	}
 
 	if needThumb {
-		thumb := frames[len(frames)-1]
-		if err := uploadArtifact(ctx, cfg, job.DstDir, thumbName, thumb, false); err != nil {
+		thumb := optimizeJPEG(ctx, req.Frames[count-1])
+		if err := uploadArtifact(ctx, cfg, req.DstDir, thumbName, thumb, false); err != nil {
 			return err
 		}
-		log.Infof("[videothumb] %s：缩略图完成（%d KB）", job.VideoName, len(thumb)/1024)
+		log.Infof("[videothumb] %s：缩略图完成（%d KB）", req.VideoName, len(thumb)/1024)
 	}
 	if needSprite {
-		sprite, err := ComposeSprite(ctx, cfg, frames, cols, rows)
+		sprite, err := ComposeSpriteFromFrames(ctx, cfg, req.Frames[:count], cols, rows)
 		if err != nil {
 			return err
 		}
-		if err := uploadArtifact(ctx, cfg, job.DstDir, spriteName, sprite, true); err != nil {
+		sprite = optimizeJPEG(ctx, sprite)
+		if err := uploadArtifact(ctx, cfg, req.DstDir, spriteName, sprite, true); err != nil {
 			return err
 		}
-		log.Infof("[videothumb] %s：雪碧图完成（%d KB）", job.VideoName, len(sprite)/1024)
+		log.Infof("[videothumb] %s：雪碧图完成（%d KB）", req.VideoName, len(sprite)/1024)
 		deleteOldSprites(ctx, storage, dir, base, spriteName)
 	}
-	log.Infof("[videothumb] %s：完成，用时 %.1fs", job.VideoName, time.Since(started).Seconds())
+	log.Infof("[videothumb] %s：完成，用时 %.1fs", req.VideoName, time.Since(startedOr(req.Started)).Seconds())
 	return nil
+}
+
+func startedOr(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Now()
+	}
+	return t
 }

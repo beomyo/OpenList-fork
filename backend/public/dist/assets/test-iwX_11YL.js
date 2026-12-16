@@ -1,0 +1,1 @@
+import{Bn as e,vi as t,xa as n}from"./store-7M_ImJL3.js";import r from"./Upload-t_3Anftj.js";var i=()=>n(t,{justifyContent:`center`,h:`100vh`,get children(){return n(e,{w:`$md`,get children(){return n(r,{})}})}});export{i as default};

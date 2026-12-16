@@ -240,16 +240,17 @@ const (
 	TranscodeChunkPrefetch       = "transcode_chunk_prefetch"        // 当前 chunk 转码进度过半时，是否预启动下一个 chunk（默认true）
 
 	// videothumb (复制时生成 Purer 兼容的缩略图/雪碧图)
-	VideoThumbEnabled       = "video_thumb_enabled"
-	VideoThumbCacheRoot     = "video_thumb_cache_root"
-	VideoThumbDecodeWorkers = "video_thumb_decode_workers"
-	VideoThumbImageWorkers  = "video_thumb_image_workers"
-	VideoThumbFFmpegWorkers = "video_thumb_ffmpeg_workers"
-	VideoThumbRate115       = "video_thumb_rate_115"
-	VideoThumbRetries       = "video_thumb_retries"
-	VideoThumbFFmpegPath    = "video_thumb_ffmpeg_path"
-	VideoThumbFFprobePath   = "video_thumb_ffprobe_path"
-	VideoThumbCaesiumPath   = "video_thumb_caesium_path"
+	VideoThumbEnabled        = "video_thumb_enabled"
+	VideoThumbCacheRoot      = "video_thumb_cache_root"
+	VideoThumbDecodeWorkers  = "video_thumb_decode_workers"
+	VideoThumbImageWorkers   = "video_thumb_image_workers"
+	VideoThumbFFmpegWorkers  = "video_thumb_ffmpeg_workers"
+	VideoThumbRate115        = "video_thumb_rate_115"
+	VideoThumbRetries        = "video_thumb_retries"
+	VideoThumbPendingRetries = "video_thumb_pending_retries"
+	VideoThumbFFmpegPath     = "video_thumb_ffmpeg_path"
+	VideoThumbFFprobePath    = "video_thumb_ffprobe_path"
+	VideoThumbCaesiumPath    = "video_thumb_caesium_path"
 
 	// videoscan (手动选定文件夹刮削缩略图/雪碧图)
 	VideoScanReadMode        = "video_scan_read_mode"

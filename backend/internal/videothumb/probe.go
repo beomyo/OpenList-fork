@@ -44,3 +44,13 @@ func ProbeVirtualDuration(ctx context.Context, cfg Config, virtualPath string, s
 	}
 	return d, nil
 }
+
+// probeVirtualDurationFast 用本地 Range 读取（只读 moov/文件头）快速获取虚拟路径视频的时长。
+func probeVirtualDurationFast(ctx context.Context, cfg Config, virtualPath, name string, size int64) (float64, bool) {
+	local, err := NewLocalRange(ctx, virtualPath, size)
+	if err != nil {
+		return 0, false
+	}
+	defer local.Close()
+	return ProbeLocalDuration(ctx, cfg, local, name)
+}

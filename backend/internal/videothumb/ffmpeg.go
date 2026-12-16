@@ -22,6 +22,7 @@ func Start() {
 	cfg := LoadConfig()
 	initFFmpegSem(cfg.FFmpegWorkers)
 	startQueue(cfg)
+	startPendingWorker()
 }
 
 func resolveFFmpeg(cfg Config) (string, error) {

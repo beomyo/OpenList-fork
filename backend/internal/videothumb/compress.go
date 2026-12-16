@@ -31,6 +31,8 @@ var (
 	caesiumMu     sync.Mutex
 	caesiumTool   string
 	caesiumWarned = map[string]bool{}
+	// findCaesiumFn 可替换，便于测试锁的获取顺序。
+	findCaesiumFn = findCaesium
 
 	// caesiumReady 为 false 表示已明确关闭压缩（任务参数或后台设置）。
 	caesiumReady = true
@@ -110,15 +112,21 @@ func ConfigureCompression(enabled bool) {
 // 找不到时下次再查一次，避免启动早期的一次失败让整个进程都不再压缩。
 func caesiumPath() string {
 	caesiumMu.Lock()
-	defer caesiumMu.Unlock()
 	if caesiumTool != "" {
-		return caesiumTool
+		tool := caesiumTool
+		caesiumMu.Unlock()
+		return tool
 	}
-	caesiumTool = findCaesium("")
-	if caesiumTool == "" {
+	tool := findCaesiumFn("")
+	if tool != "" {
+		caesiumTool = tool
+	}
+	caesiumMu.Unlock()
+	if tool == "" {
+		// 必须在释放 caesiumMu 之后调用：warnCaesiumOnce 自身会再锁一次。
 		warnCaesiumOnce("未找到 " + caesiumToolName + "，上传前压缩已跳过")
 	}
-	return caesiumTool
+	return tool
 }
 
 func warnCaesiumOnce(message string) {

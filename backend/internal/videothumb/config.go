@@ -66,8 +66,10 @@ type Config struct {
 	FFmpegWorkers int
 	Rate115       float64
 	Retries       int
-	FFmpeg        string
-	FFprobe       string
+	// PendingRetries 是复制后补生成缩略图的自动重试次数上限（0 表示不限，默认 3）。
+	PendingRetries int
+	FFmpeg         string
+	FFprobe        string
 
 	// ---- 文件夹刮削（videoscan） ----
 	ScanReadMode     string  // proxy / remote / temp
@@ -89,8 +91,10 @@ func LoadConfig() Config {
 		FFmpegWorkers: clampInt(setting.GetInt(conf.VideoThumbFFmpegWorkers, 4), 1, 32),
 		Rate115:       clampFloat(setting.GetFloat(conf.VideoThumbRate115, 2), 0, 100),
 		Retries:       clampInt(setting.GetInt(conf.VideoThumbRetries, 3), 1, 10),
-		FFmpeg:        strings.TrimSpace(setting.GetStr(conf.VideoThumbFFmpegPath)),
-		FFprobe:       strings.TrimSpace(setting.GetStr(conf.VideoThumbFFprobePath)),
+		// 补生成重试次数：0 表示不限，最多允许到 20。
+		PendingRetries: clampInt(setting.GetInt(conf.VideoThumbPendingRetries, 3), 0, 20),
+		FFmpeg:         strings.TrimSpace(setting.GetStr(conf.VideoThumbFFmpegPath)),
+		FFprobe:        strings.TrimSpace(setting.GetStr(conf.VideoThumbFFprobePath)),
 
 		ScanReadMode:     normalizeReadMode(setting.GetStr(conf.VideoScanReadMode, ReadModeProxy)),
 		ScanRate:         clampFloat(setting.GetFloat(conf.VideoScanScanRate, 2), 0, 100),

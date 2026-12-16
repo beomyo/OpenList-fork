@@ -74,6 +74,7 @@ const THUMB_KEYS_LIMITS = [
   "video_thumb_ffmpeg_workers",
   "video_thumb_rate_115",
   "video_thumb_retries",
+  "video_thumb_pending_retries",
   "video_scan_scan_rate",
   "video_scan_min_video_seconds",
   "video_scan_retry_failed",
