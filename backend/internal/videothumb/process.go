@@ -10,7 +10,11 @@ import (
 
 // Job 是一个待生成图片的本地视频副本。
 type Job struct {
-	LocalPath string // 本地完整视频文件（处理完删除）
+	// LocalPath 是可供 ffmpeg 直接读取的本地完整视频文件。
+	LocalPath string
+	// KeepLocal 为 true 时表示 LocalPath 属于存储中的真实文件（本机存储的
+	// 源文件或目标文件），worker 处理完后不能删除；普通临时副本保持 false。
+	KeepLocal bool
 	VideoName string // 目标文件名
 	DstDir    string // 目标目录的 OpenList 虚拟路径
 	// DstVideoPath 是目标处视频的完整虚拟路径，用于生成失败后登记补生成。

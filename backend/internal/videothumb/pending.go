@@ -15,11 +15,17 @@ import (
 // PendingRecord 是一条「复制时没能生成缩略图」的视频记录。
 //
 // 复制流程只在缩略图队列有空位时才顺带生成；队列满、或复制后生成失败时，
-// 视频照常复制完成，但会被记进这里，由后台自动补生成任务稍后读取目标文件补齐。
+// 视频照常复制完成，但会被记进这里，由后台自动补生成任务稍后补齐。
+// 如果源或目标是本机存储，记录会带上 LocalPath，补生成时直接读本地文件，
+// 不再从目标存储回读视频；没有 LocalPath 时才回退到目标虚拟路径。
 type PendingRecord struct {
 	// Path 是视频在目标处的 OpenList 虚拟路径（存储挂载点 + 实际路径）。
-	Path      string    `json:"path"`
-	Dir       string    `json:"dir"` // 目标目录虚拟路径，决定缩略图镜像到哪个缓存目录
+	Path string `json:"path"`
+	Dir  string `json:"dir"` // 目标目录虚拟路径，决定缩略图镜像到哪个缓存目录
+	// LocalPath 可选：本机存储中的源文件或目标文件绝对路径。
+	// 有值时补生成直接读本地文件，不再通过目标存储回读视频。
+	LocalPath string    `json:"local_path,omitempty"`
+	KeepLocal bool      `json:"keep_local,omitempty"`
 	Attempts  int       `json:"attempts"`
 	LastError string    `json:"message,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
@@ -93,6 +99,12 @@ func (s *PendingStore) saveLocked() {
 
 // Add 记录（或更新）一条待补生成记录。
 func (s *PendingStore) Add(path, dir string) {
+	s.AddWithLocal(path, dir, "", false)
+}
+
+// AddWithLocal 记录一条带本地文件路径的待补生成记录。
+// localPath 存在时，补生成任务直接读该文件，不再从目标存储下载视频。
+func (s *PendingStore) AddWithLocal(path, dir, localPath string, keepLocal bool) {
 	if path == "" {
 		return
 	}
@@ -106,6 +118,8 @@ func (s *PendingStore) Add(path, dir string) {
 	if rec.Dir == "" {
 		rec.Dir = dir
 	}
+	rec.LocalPath = localPath
+	rec.KeepLocal = keepLocal
 	rec.Attempts = 0
 	rec.LastError = ""
 	rec.Timestamp = now

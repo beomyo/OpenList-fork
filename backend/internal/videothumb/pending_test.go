@@ -53,3 +53,22 @@ func TestPendingStorePersistsAcrossReload(t *testing.T) {
 		t.Fatalf("reload lost records: %+v", reloaded.List())
 	}
 }
+
+func TestPendingStorePersistsLocalPath(t *testing.T) {
+	old := conf.DataDir
+	conf.DataDir = t.TempDir()
+	t.Cleanup(func() { conf.DataDir = old })
+
+	s := &PendingStore{path: conf.DataDir + "/video_thumb_pending.json", data: map[string]PendingRecord{}}
+	s.AddWithLocal("/dst/a.mp4", "/dst", "/src/a.mp4", true)
+
+	reloaded := &PendingStore{path: s.path, data: map[string]PendingRecord{}}
+	reloaded.load()
+	list := reloaded.List()
+	if len(list) != 1 {
+		t.Fatalf("reload lost records: %+v", list)
+	}
+	if list[0].LocalPath != "/src/a.mp4" || !list[0].KeepLocal {
+		t.Fatalf("local path not persisted: %+v", list[0])
+	}
+}

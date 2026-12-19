@@ -283,6 +283,32 @@ func (d *Local) Link(ctx context.Context, file model.Obj, args model.LinkArgs) (
 	return link, nil
 }
 
+// GetLocalPath implements driver.LocalPathProvider. The object path of a Local
+// driver is already an absolute path; make sure it is still under the driver
+// root so a caller cannot be tricked into reading an arbitrary host file.
+func (d *Local) GetLocalPath(obj model.Obj) (string, bool) {
+	if obj == nil || obj.IsDir() {
+		return "", false
+	}
+	path := obj.GetPath()
+	if path == "" {
+		return "", false
+	}
+	root, err := filepath.Abs(d.GetRootPath())
+	if err != nil {
+		return "", false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(abs))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return filepath.Clean(abs), true
+}
+
 func (d *Local) MakeDir(ctx context.Context, parentDir model.Obj, dirName string) error {
 	fullPath := filepath.Join(parentDir.GetPath(), dirName)
 	err := os.MkdirAll(fullPath, os.FileMode(d.mkdirPerm))

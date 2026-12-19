@@ -136,6 +136,22 @@ func supportsNamedNativeCopy(storage driver.Driver) bool {
 	return hasMkdir && hasCopy && hasMove && hasRename && hasRemove
 }
 
+// localPathOf returns the real filesystem path of obj when the driver supports
+// direct local reads. It is used to avoid copying local videos to a temp file
+// just so the thumbnail worker can read them again.
+func localPathOf(storage driver.Driver, obj model.Obj) (string, bool) {
+	provider, ok := storage.(driver.LocalPathProvider)
+	if !ok {
+		return "", false
+	}
+	return provider.GetLocalPath(obj)
+}
+
+func supportsLocalPath(storage driver.Driver) bool {
+	_, ok := storage.(driver.LocalPathProvider)
+	return ok
+}
+
 func namedCopyStageObjectPath(stageDirPath, srcPath, dstName string) string {
 	name := stdpath.Base(srcPath)
 	if dstName != "" {
@@ -445,8 +461,21 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 	}
 	t.SetTotalBytes(ss.GetSize())
 
-	// 视频复制时顺带保留本地副本，上传成功后交给后台生成缩略图和雪碧图。
-	if videothumb.ShouldCapture(dstName, ss.GetSize()) {
+	// 视频复制时顺带生成缩略图和雪碧图。
+	// 若源是本机存储，可以直接用源文件抽帧；若目标是本机存储，可以在上传完成后
+	// 直接读目标文件。两种情况都不需要先复制一份本地临时副本，也避免待补任务
+	// 再从目标存储回读视频。只有源和目标都不在本机时才走原来的临时副本逻辑。
+	shouldCapture := videothumb.ShouldCapture(dstName, ss.GetSize())
+	srcLocalPath, srcLocal := "", false
+	if shouldCapture {
+		srcLocalPath, srcLocal = localPathOf(t.SrcStorage, srcObj)
+	}
+	// 移动任务完成后源文件会被删除，不能把缩略图任务继续指向源路径；
+	// 复制/合并任务源文件会保留，可以直接读取。
+	srcLocalUsable := srcLocal && t.TaskType != move
+	dstLocalCapable := shouldCapture && supportsLocalPath(t.DstStorage)
+	useCapture := shouldCapture && !srcLocalUsable && !dstLocalCapable
+	if useCapture {
 		handled, err := t.copyWithThumbnail(ss, srcObj, dstName)
 		if err != nil {
 			return err
@@ -469,10 +498,33 @@ func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransfer
 		t.SetDoneBytes(done)
 	})
 	err = op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, counted, t.SetProgress)
-	if err == nil && t.thumbPending {
-		// 复制成功但没来得及生成缩略图：登记待补，后台会自动从目标文件生成。
-		videothumb.Pending().Add(stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName), stdpath.Join(t.DstStorageMp, t.DstActualPath))
-		videothumb.WakePending()
+	if err == nil && shouldCapture {
+		// 复制成功后再安排缩略图任务：本机路径优先直读，只有都拿不到本地路径时
+		// 才退回到从目标虚拟路径补生成。
+		dstVideoPath := stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName)
+		dstDir := stdpath.Join(t.DstStorageMp, t.DstActualPath)
+		switch {
+		case srcLocalUsable:
+			if !t.enqueueLocalThumbnail(srcLocalPath, dstName) {
+				videothumb.Pending().AddWithLocal(dstVideoPath, dstDir, srcLocalPath, true)
+				videothumb.WakePending()
+			}
+		case dstLocalCapable:
+			if dstLocalPath, ok := t.uploadedLocalPath(dstName); ok {
+				if !t.enqueueLocalThumbnail(dstLocalPath, dstName) {
+					videothumb.Pending().AddWithLocal(dstVideoPath, dstDir, dstLocalPath, true)
+					videothumb.WakePending()
+				}
+			} else {
+				// 本地路径解析失败时保留原来的兜底行为。
+				videothumb.Pending().Add(dstVideoPath, dstDir)
+				videothumb.WakePending()
+			}
+		case t.thumbPending:
+			// 远程源 + 远程目标且缩略图队列已满：只能稍后从目标回读。
+			videothumb.Pending().Add(dstVideoPath, dstDir)
+			videothumb.WakePending()
+		}
 	}
 	return err
 }
@@ -544,6 +596,32 @@ func (t *FileTransferTask) copyWithThumbnail(ss *stream.SeekableStream, srcObj m
 		DstVideoPath: stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName),
 	})
 	return true, nil
+}
+
+// enqueueLocalThumbnail 在缩略图队列有空位时直接使用本机文件作为抽帧输入。
+// KeepLocal=true 保证 worker 不会删除源/目标存储中的真实文件。
+func (t *FileTransferTask) enqueueLocalThumbnail(localPath, dstName string) bool {
+	if localPath == "" || !videothumb.Acquire() {
+		return false
+	}
+	videothumb.Enqueue(&videothumb.Job{
+		LocalPath:    localPath,
+		KeepLocal:    true,
+		VideoName:    dstName,
+		DstDir:       stdpath.Join(t.DstStorageMp, t.DstActualPath),
+		DstVideoPath: stdpath.Join(t.DstStorageMp, t.DstActualPath, dstName),
+	})
+	return true
+}
+
+// uploadedLocalPath 在目标存储支持本机直读时，上传完成后重新解析目标对象的
+// 本地文件路径。缓存里通常已经有 op.Put 刚写入的对象。
+func (t *FileTransferTask) uploadedLocalPath(dstName string) (string, bool) {
+	obj, err := op.GetUnwrap(t.Ctx(), t.DstStorage, stdpath.Join(t.DstActualPath, dstName))
+	if err != nil {
+		return "", false
+	}
+	return localPathOf(t.DstStorage, obj)
 }
 
 // copyStreamToCapture 把源流写入本地临时文件，并把进度映射到整个复制任务的前 50%。

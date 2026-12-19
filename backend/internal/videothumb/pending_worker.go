@@ -2,6 +2,7 @@ package videothumb
 
 import (
 	"context"
+	"os"
 	"path"
 	"sync"
 	"time"
@@ -104,7 +105,23 @@ func runPendingOnce(cfg Config, nextTry map[string]time.Time) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-		err := ProcessVirtual(ctx, cfg, rec.Path, videoName, rec.Dir, size)
+		var err error
+		if rec.LocalPath != "" {
+			if st, statErr := os.Stat(rec.LocalPath); statErr == nil && !st.IsDir() {
+				err = Process(ctx, &Job{
+					LocalPath:    rec.LocalPath,
+					KeepLocal:    rec.KeepLocal,
+					VideoName:    videoName,
+					DstDir:       rec.Dir,
+					DstVideoPath: rec.Path,
+				})
+			} else {
+				// 源文件或目标本地文件已被删除/移动，回退到从目标虚拟路径读取。
+				err = ProcessVirtual(ctx, cfg, rec.Path, videoName, rec.Dir, size)
+			}
+		} else {
+			err = ProcessVirtual(ctx, cfg, rec.Path, videoName, rec.Dir, size)
+		}
 		cancel()
 		if err == nil {
 			store.Remove(rec.Path)

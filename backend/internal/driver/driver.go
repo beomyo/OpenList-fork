@@ -48,6 +48,15 @@ type Getter interface {
 	Get(ctx context.Context, path string) (model.Obj, error)
 }
 
+// LocalPathProvider is implemented by drivers whose files live on the local
+// filesystem. It lets callers that need to read a file (for example, video
+// thumbnail generation) bypass the link/proxy path and open the file directly.
+type LocalPathProvider interface {
+	// GetLocalPath returns an absolute local filesystem path for a file object.
+	// ok is false for directories, empty paths, and paths outside the driver root.
+	GetLocalPath(obj model.Obj) (path string, ok bool)
+}
+
 //type Writer interface {
 //	Mkdir
 //	Move

@@ -62,7 +62,7 @@ func ensureQueue() {
 //
 // 返回 false 表示队列已满：调用方应改为直接复制，不要等待。缩略图生成比复制慢得多，
 // 在这里阻塞会把复制 worker 一起卡住，导致所有后续任务排队。
-// 缺的缩略图之后由「文件夹刮削」补齐。
+// 缺的缩略图之后由待补清单（或「文件夹刮削」）补齐。
 func Acquire() bool {
 	ensureQueue()
 	select {
@@ -95,7 +95,9 @@ func worker(id int) {
 	for job := range jobQueue {
 		func() {
 			defer Release()
-			defer os.Remove(job.LocalPath)
+			if !job.KeepLocal {
+				defer os.Remove(job.LocalPath)
+			}
 			defer func() {
 				if r := recover(); r != nil {
 					log.Errorf("[videothumb] worker #%d 处理 %s 时崩溃: %v", id, job.VideoName, r)
@@ -104,10 +106,15 @@ func worker(id int) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 			defer cancel()
 			if err := Process(ctx, job); err != nil {
-				log.Warnf("[videothumb] %s：生成失败（%v），稍后从目标文件自动重试", job.VideoName, err)
-				// 本地副本马上会被删除，但视频已经复制到目标处：
-				// 记进补生成清单，由后台任务从目标虚拟路径重新生成。
-				Pending().Add(job.DstVideoPath, job.DstDir)
+				log.Warnf("[videothumb] %s：生成失败（%v），稍后自动重试", job.VideoName, err)
+				// 临时副本会被删除；如果 LocalPath 是存储中的真实文件则仍然可用。
+				// 记进补生成清单，优先用本地文件重试，没有本地路径时再从目标回读。
+				if job.KeepLocal && job.LocalPath != "" {
+					// 本机存储的真实文件仍然可用，下次重试继续直读，避免回读目标。
+					Pending().AddWithLocal(job.DstVideoPath, job.DstDir, job.LocalPath, true)
+				} else {
+					Pending().Add(job.DstVideoPath, job.DstDir)
+				}
 			}
 		}()
 	}
